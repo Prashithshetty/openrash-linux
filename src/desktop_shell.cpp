@@ -481,6 +481,9 @@ window.addEventListener("unhandledrejection", function (e) {
 }  // namespace
 
 int run_desktop_shell(const ShellOptions& opts) {
+    g_set_prgname("io.github.prashithshetty.OpenRash");
+    g_set_application_name("Road Rash");
+
     ShellState state;
     state.api = load_native_apis();
     state.opts = opts;
