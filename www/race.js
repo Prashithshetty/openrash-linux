@@ -1100,6 +1100,7 @@ async function startRace(opts, startup) {
   // Escape pauses with the original's warning (text 316); Escape again quits (a lost race), any other key carries on
   const kd = (e) => { if (typeof e.key !== "string") return; const k = e.key.toLowerCase();
     if (!raceReady || cheatMenu?.isOpen) return;
+    wakeAudio();
     if (paused && !net && ["ArrowUp", "ArrowDown"].includes(e.key)) {
       const buttons = [...hud.querySelectorAll(".pause-panel button:not(:disabled)")];
       if (buttons.length) { e.preventDefault(); const i = buttons.indexOf(document.activeElement); buttons[(i + (e.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length].focus(); return; }

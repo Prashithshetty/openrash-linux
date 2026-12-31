@@ -83,6 +83,8 @@ struct NativeApis {
                                                 gpointer) = nullptr;
     void (*webkit_policy_decision_ignore)(void*) = nullptr;
     void (*webkit_policy_decision_use)(void*) = nullptr;
+    void (*webkit_policy_decision_use_with_policies)(void*, void*) = nullptr;
+    void* (*webkit_website_policies_new_with_policies)(const char*, ...) = nullptr;
     void* (*webkit_navigation_policy_decision_get_navigation_action)(void*) = nullptr;
     void* (*webkit_navigation_action_get_request)(void*) = nullptr;
     const char* (*webkit_uri_request_get_uri)(void*) = nullptr;
@@ -175,6 +177,10 @@ NativeApis load_native_apis() {
              api.webkit_web_view_evaluate_javascript);
     load_sym(api.webkit_lib, "webkit_policy_decision_ignore", api.webkit_policy_decision_ignore);
     load_sym(api.webkit_lib, "webkit_policy_decision_use", api.webkit_policy_decision_use);
+    load_sym(api.webkit_lib, "webkit_policy_decision_use_with_policies",
+             api.webkit_policy_decision_use_with_policies);
+    load_sym(api.webkit_lib, "webkit_website_policies_new_with_policies",
+             api.webkit_website_policies_new_with_policies);
     load_sym(api.webkit_lib, "webkit_navigation_policy_decision_get_navigation_action",
              api.webkit_navigation_policy_decision_get_navigation_action);
     load_sym(api.webkit_lib, "webkit_navigation_action_get_request",
@@ -192,6 +198,7 @@ struct ShellState {
     GApplication* app = nullptr;
     void* window = nullptr;
     void* web_view = nullptr;
+    void* website_policies = nullptr;
     guint gamepad_timer_id = 0;
     guint smoke_timeout_id = 0;
     bool smoke_passed = false;
@@ -330,7 +337,11 @@ gboolean on_decide_policy(void*, void* decision, int decision_type, gpointer use
         return TRUE;
     }
 
-    st->api.webkit_policy_decision_use(decision);
+    if (st->website_policies && st->api.webkit_policy_decision_use_with_policies) {
+        st->api.webkit_policy_decision_use_with_policies(decision, st->website_policies);
+    } else {
+        st->api.webkit_policy_decision_use(decision);
+    }
     return TRUE;
 }
 
@@ -428,10 +439,16 @@ window.addEventListener("unhandledrejection", function (e) {
     st->api.webkit_user_content_manager_add_script(ucm, user_script);
     st->api.webkit_user_script_unref(user_script);
 
+    // WEBKIT_AUTOPLAY_ALLOW == 0: allow music, cutscenes, and WebAudio (AudioContext)
+    // to play without requiring a mouse/keyboard gesture (essential for gamepad-only play).
+    st->website_policies =
+        st->api.webkit_website_policies_new_with_policies("autoplay", 0, nullptr);
+
     st->web_view = g_object_new(st->api.webkit_web_view_get_type(),
                                 "network-session", net_session,
                                 "settings", settings,
                                 "user-content-manager", ucm,
+                                "website-policies", st->website_policies,
                                 nullptr);
 
     const GdkRGBA4 black{0.0f, 0.0f, 0.0f, 1.0f};
@@ -495,6 +512,10 @@ int run_desktop_shell(const ShellOptions& opts) {
         state.smoke_timeout_id = 0;
     }
     state.gamepad.close();
+    if (state.website_policies) {
+        g_object_unref(state.website_policies);
+        state.website_policies = nullptr;
+    }
     g_object_unref(state.app);
 
     if (opts.smoke_test && !state.smoke_passed) {
