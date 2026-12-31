@@ -1,4 +1,5 @@
 #include "app_paths.hpp"
+#include "gamepad.hpp"
 #include "local_server.hpp"
 
 #include <libsoup/soup.h>
@@ -122,6 +123,9 @@ void test_asset_bundle_completeness(const std::filesystem::path& www) {
                 "Missing or truncated cutscene/showroom video: " << vid);
     }
 
+    REQUIRE(std::filesystem::exists(www / "gamepad.js"),
+            "Missing gamepad bridge module: gamepad.js");
+
     // Verify web-only telemetry & redirects were stripped cleanly
     const std::string html = read_text(www / "index.html");
     REQUIRE(html.find("cloudflareinsights.com") == std::string::npos,
@@ -195,20 +199,49 @@ void test_embedded_http_and_range_streaming(const std::filesystem::path& www) {
     server.stop();
 }
 
+void test_gamepad_state_json() {
+    openrash::input::GamepadState st;
+    const std::string disconnected = st.to_json();
+    REQUIRE(disconnected.find("\"connected\":false") != std::string::npos,
+            "Disconnected gamepad JSON mismatch: " << disconnected);
+
+    st.connected = true;
+    st.rumble_supported = true;
+    st.name = "GameSir \"G7\"\\SE";
+    st.left_x = -0.5f;
+    st.rt = 0.75f;
+    st.dpad_x = 1;
+    st.a = true;
+    st.x = true;
+    const std::string json = st.to_json();
+    REQUIRE(json.find("\"connected\":true") != std::string::npos, "Missing connected=true");
+    REQUIRE(json.find("\"rumble\":true") != std::string::npos, "Missing rumble=true");
+    REQUIRE(json.find("\"name\":\"GameSir \\\"G7\\\"\\\\SE\"") != std::string::npos,
+            "Gamepad name JSON escaping failed: " << json);
+    REQUIRE(json.find("\"lx\":-0.500") != std::string::npos, "Missing left_x: " << json);
+    REQUIRE(json.find("\"rt\":0.750") != std::string::npos, "Missing rt: " << json);
+    REQUIRE(json.find("\"dx\":1") != std::string::npos, "Missing dpad_x: " << json);
+    REQUIRE(json.find("\"a\":1") != std::string::npos, "Missing btn.a: " << json);
+    REQUIRE(json.find("\"x\":1") != std::string::npos, "Missing btn.x: " << json);
+}
+
 }  // namespace
 
 int main() {
     try {
         const auto www = openrash::resolve_www_root();
-        std::cout << "[TEST 1/3] Verifying complete Road Rash asset bundle at " << www << " ...\n";
+        std::cout << "[TEST 1/4] Verifying complete Road Rash asset bundle at " << www << " ...\n";
         test_asset_bundle_completeness(www);
 
-        std::cout << "[TEST 2/3] Verifying MIME mappings and path traversal guards ...\n";
+        std::cout << "[TEST 2/4] Verifying MIME mappings and path traversal guards ...\n";
         openrash::LocalServer check_srv(www, "");
         test_mime_and_path_traversal(check_srv);
 
-        std::cout << "[TEST 3/3] Verifying embedded localhost HTTP, Range streaming & offline API ...\n";
+        std::cout << "[TEST 3/4] Verifying embedded localhost HTTP, Range streaming & offline API ...\n";
         test_embedded_http_and_range_streaming(www);
+
+        std::cout << "[TEST 4/4] Verifying gamepad state JSON serialization ...\n";
+        test_gamepad_state_json();
 
         std::cout << "ALL OPENRASH TESTS PASSED.\n";
         return 0;

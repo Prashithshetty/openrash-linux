@@ -13,6 +13,7 @@ pkg_check_modules(SOUP REQUIRED libsoup-3.0)
 
 add_library(openrash_core STATIC
     src/app_paths.cpp
+    src/gamepad.cpp
     src/local_server.cpp
     src/desktop_shell.cpp
 )

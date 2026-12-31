@@ -1,10 +1,12 @@
 #include "desktop_shell.hpp"
+#include "gamepad.hpp"
 
 #include <dlfcn.h>
 #include <gio/gio.h>
 #include <glib-object.h>
 #include <glib.h>
 
+#include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -71,6 +73,14 @@ struct NativeApis {
     GType (*webkit_web_view_get_type)() = nullptr;
     void (*webkit_web_view_set_background_color)(void*, const GdkRGBA4*) = nullptr;
     void (*webkit_web_view_load_uri)(void*, const char*) = nullptr;
+    void (*webkit_web_view_evaluate_javascript)(void*,
+                                                const char*,
+                                                gssize,
+                                                const char*,
+                                                const char*,
+                                                GCancellable*,
+                                                GAsyncReadyCallback,
+                                                gpointer) = nullptr;
     void (*webkit_policy_decision_ignore)(void*) = nullptr;
     void (*webkit_policy_decision_use)(void*) = nullptr;
     void* (*webkit_navigation_policy_decision_get_navigation_action)(void*) = nullptr;
@@ -161,6 +171,8 @@ NativeApis load_native_apis() {
     load_sym(api.webkit_lib, "webkit_web_view_set_background_color",
              api.webkit_web_view_set_background_color);
     load_sym(api.webkit_lib, "webkit_web_view_load_uri", api.webkit_web_view_load_uri);
+    load_sym(api.webkit_lib, "webkit_web_view_evaluate_javascript",
+             api.webkit_web_view_evaluate_javascript);
     load_sym(api.webkit_lib, "webkit_policy_decision_ignore", api.webkit_policy_decision_ignore);
     load_sym(api.webkit_lib, "webkit_policy_decision_use", api.webkit_policy_decision_use);
     load_sym(api.webkit_lib, "webkit_navigation_policy_decision_get_navigation_action",
@@ -176,11 +188,24 @@ NativeApis load_native_apis() {
 struct ShellState {
     NativeApis api;
     ShellOptions opts;
+    input::GamepadManager gamepad;
     GApplication* app = nullptr;
     void* window = nullptr;
     void* web_view = nullptr;
+    guint gamepad_timer_id = 0;
     guint smoke_timeout_id = 0;
     bool smoke_passed = false;
+
+    void push_gamepad_state() {
+        if (!web_view || !api.webkit_web_view_evaluate_javascript) return;
+        const std::string json = gamepad.state().to_json();
+        const std::string js =
+            "window.__OPENRASH_GAMEPAD_STATE__ = " + json +
+            "; if (typeof window.__openrashGamepadUpdate === 'function') "
+            "window.__openrashGamepadUpdate(window.__OPENRASH_GAMEPAD_STATE__);";
+        api.webkit_web_view_evaluate_javascript(
+            web_view, js.c_str(), -1, nullptr, nullptr, nullptr, nullptr, nullptr);
+    }
 
     void toggle_fullscreen() {
         if (!window) return;
@@ -191,6 +216,22 @@ struct ShellState {
         }
     }
 };
+
+gboolean on_gamepad_poll(gpointer user_data) {
+    auto* st = static_cast<ShellState*>(user_data);
+    if (st->gamepad.poll()) {
+        st->push_gamepad_state();
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+void on_load_changed(void*, int load_event, gpointer user_data) {
+    // WEBKIT_LOAD_FINISHED == 3
+    if (load_event == 3) {
+        auto* st = static_cast<ShellState*>(user_data);
+        st->push_gamepad_state();
+    }
+}
 
 gboolean on_key_pressed(void*,
                         guint keyval,
@@ -224,6 +265,13 @@ void on_script_message(void*, void* jsc_value, gpointer user_data) {
 
     if (msg == "toggleFullscreen") {
         st->toggle_fullscreen();
+    } else if (msg.rfind("rumble:", 0) == 0) {
+        float low = 0.0f;
+        float high = 0.0f;
+        unsigned int ms = 0;
+        if (std::sscanf(msg.c_str() + 7, "%f:%f:%u", &low, &high, &ms) == 3) {
+            st->gamepad.rumble({low, high, ms});
+        }
     } else if (msg == "quit") {
         if (st->window) {
             st->api.gtk_window_close(st->window);
@@ -340,7 +388,9 @@ void on_activate(GApplication* app, gpointer user_data) {
     st->api.webkit_user_content_manager_register_script_message_handler(ucm, "openrash", nullptr);
     g_signal_connect(ucm, "script-message-received::openrash", G_CALLBACK(on_script_message), st);
 
-    std::string boot_js = "window.__OPENRASH_NATIVE__ = true;\n";
+    std::string boot_js =
+        "window.__OPENRASH_NATIVE__ = true;\n"
+        "window.__OPENRASH_GAMEPAD_STATE__ = " + st->gamepad.state().to_json() + ";\n";
     if (st->opts.smoke_test) {
         boot_js += R"JS(
 window.addEventListener("error", function (e) {
@@ -360,8 +410,10 @@ window.addEventListener("unhandledrejection", function (e) {
       glOk = !!(c.getContext("webgl2") || c.getContext("webgl"));
     } catch (_) {}
     const btns = document.querySelectorAll("button").length;
+    const gp = window.__OPENRASH_GAMEPAD_STATE__;
+    const gpInfo = gp && gp.connected ? gp.name + (gp.rumble ? "+rumble" : "") : "none";
     window.webkit.messageHandlers.openrash.postMessage(
-      "smokeReady:buttons=" + btns + ",webgl=" + glOk
+      "smokeReady:buttons=" + btns + ",webgl=" + glOk + ",gamepad=" + gpInfo
     );
     return;
   }
@@ -385,6 +437,7 @@ window.addEventListener("unhandledrejection", function (e) {
     const GdkRGBA4 black{0.0f, 0.0f, 0.0f, 1.0f};
     st->api.webkit_web_view_set_background_color(st->web_view, &black);
     g_signal_connect(st->web_view, "decide-policy", G_CALLBACK(on_decide_policy), st);
+    g_signal_connect(st->web_view, "load-changed", G_CALLBACK(on_load_changed), st);
 
     st->api.gtk_window_set_child(st->window, st->web_view);
     if (st->opts.start_fullscreen) {
@@ -394,6 +447,10 @@ window.addEventListener("unhandledrejection", function (e) {
     st->api.webkit_web_view_load_uri(st->web_view, (st->opts.app_url + "/").c_str());
     st->api.gtk_window_present(st->window);
     st->api.gtk_widget_grab_focus(st->web_view);
+
+    if (!st->gamepad_timer_id) {
+        st->gamepad_timer_id = g_timeout_add(16, on_gamepad_poll, st);
+    }
 
     if (st->opts.smoke_test) {
         st->smoke_timeout_id = g_timeout_add(15000, on_smoke_timeout, st);
@@ -429,6 +486,15 @@ int run_desktop_shell(const ShellOptions& opts) {
 
     g_signal_connect(state.app, "activate", G_CALLBACK(on_activate), &state);
     const int status = g_application_run(state.app, 0, nullptr);
+    if (state.gamepad_timer_id) {
+        g_source_remove(state.gamepad_timer_id);
+        state.gamepad_timer_id = 0;
+    }
+    if (state.smoke_timeout_id) {
+        g_source_remove(state.smoke_timeout_id);
+        state.smoke_timeout_id = 0;
+    }
+    state.gamepad.close();
     g_object_unref(state.app);
 
     if (opts.smoke_test && !state.smoke_passed) {

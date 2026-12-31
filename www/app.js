@@ -11,6 +11,7 @@ import { track, setActivity } from "./analytics.js?v=7ff6fafad2";
 import { AUDIO, isMuted, setMuted, onMute } from "./audio.js?v=7ff6fafad2";
 import { offerInstall, shareLinks, WA_ICON, SHARE_ICON } from "./install.js?v=7ff6fafad2";
 import { offerPromo } from "./promo.js?v=7ff6fafad2";
+import { isGamepadConnected, getGamepadName } from "./gamepad.js?v=7ff6fafad2";
 
 const [T, SPEC] = await loadStartupData(document.getElementById("app"), ["./assets/text.json", "./data/bikes.json"]);
 const NAV = { 2: "Quick Race", 4: "Career", 6: "Settings", 8: "Main Menu", 13: "Play with Friends", 48: "Race Club", 50: "Bike Shop", 54: "Choose Track", 56: "Back", 86: "Back" };
@@ -234,10 +235,12 @@ function title() {
   root.querySelector('[data-quit]').onclick = () => window.__openrashQuit?.();
 }
 function howToPlay(back = title) {
+  const gpStatus = isGamepadConnected() ? `Connected: ${esc(getGamepadName())}` : "No controller detected — plug in any USB/Bluetooth gamepad.";
   menuScreen('How to Play', `<p>Race to the finish. Stay on the road, dodge rivals and fight your way through.</p>
+    <div class="menu-card"><h2>Gamepad / Controller</h2><p class="menu-muted">${gpStatus}</p><dl class="control-list"><dt>Accelerate / Brake</dt><dd>RT / LT (or A / B)</dd><dt>Steer &amp; Menus</dt><dd>Left Stick or D-Pad</dd><dt>Punch / Weapon</dt><dd>X (auto) · LB / RB (left / right)</dd><dt>Kick</dt><dd>Y</dd><dt>Nitro (Super bikes only)</dt><dd>LS / RS Click</dd><dt>Camera View</dt><dd>View / Select</dd><dt>Pause / Resume</dt><dd>Menu / Start</dd><dt>Menu Confirm / Back</dt><dd>A / B</dd></dl></div>
     <div class="menu-card"><h2>Keyboard</h2><dl class="control-list"><dt>Accelerate / Brake</dt><dd>↑ / ↓ (or W / S)</dd><dt>Steer</dt><dd>← / → (or A / D)</dd><dt>Punch</dt><dd>Space or Z</dd><dt>Kick</dt><dd>K or C</dd><dt>Nitro (Super bikes only)</dt><dd>N</dd><dt>Camera View</dt><dd>V (Chase / Handlebar)</dd><dt>Sound On / Off</dt><dd>M</dd><dt>Fullscreen</dt><dd>F11 or Alt + Enter</dd><dt>Pause</dt><dd>Escape</dd></dl></div>
-    <div class="menu-card"><h2>Nitro</h2><p>Only Super bikes carry nitro: a few shots of extra speed, shown as dots next to NITRO at the top of the screen. Press N during a race. Race Now gives you a nitro bike at levels 4 and 5 (Settings → Quick race difficulty); open Garage from the main menu to buy a Super bike for Career.</p></div>
-    <div class="menu-card"><h2>Cheats</h2><p>In Race Now, pause with Escape, then choose Cheats. Pick from the list or enter a code such as SPOON! for nitro. Using a cheat makes that race unscored. Cheats reset for the next race and are unavailable in Career or multiplayer.</p></div>`, {back});
+    <div class="menu-card"><h2>Nitro</h2><p>Only Super bikes carry nitro: a few shots of extra speed, shown as dots next to NITRO at the top of the screen. Press N (or LS/RS on controller) during a race. Race Now gives you a nitro bike at levels 4 and 5 (Settings → Quick race difficulty); open Garage from the main menu to buy a Super bike for Career.</p></div>
+    <div class="menu-card"><h2>Cheats</h2><p>In Race Now, pause with Escape (or Start), then choose Cheats. Pick from the list or enter a code such as SPOON! for nitro. Using a cheat makes that race unscored. Cheats reset for the next race and are unavailable in Career or multiplayer.</p></div>`, {back});
 }
 function startCareer(next = careerMenu) {
   S.mode = 'big';
