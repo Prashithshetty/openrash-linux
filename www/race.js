@@ -12,6 +12,7 @@ import { bakeJoinMasks, JOIN_STEPS } from "./road-join.js?v=7ff6fafad2";
 import { TiltSteering } from "./tilt-steering.js?v=7ff6fafad2";
 import { rememberPose, renderPose, safeCameraLat } from "./race-motion.js?v=7ff6fafad2";
 import { withRaceScreen, raceJSON } from "./race-startup.js?v=7ff6fafad2";
+import { createRaceGamepadReader, isGamepadConnected, onGamepadChange, setMenuGamepadEnabled, triggerRumble } from "./gamepad.js?v=7ff6fafad2";
 
 // One RPTH step is ~4.85 m: track position advances v>>8 (v in mph*100) per 1/256 step at 60 Hz, which matches the
 // lateral units and the track-select mileages. A step turns the heading by atan(a/256)/2 (node 0xb4 = atan table of the
@@ -1078,9 +1079,28 @@ async function startRace(opts, startup) {
   const keys = {}; let quit = false, paused = false;
   let cheatMenu = null, nitroTouchButton = null;
   let view = opts.view === "fps" ? "fps" : "chase";
+  const gpReader = createRaceGamepadReader();
+  let gpState = gpReader.poll();
+  let lastSurfaceRumble = 0;
+  setMenuGamepadEnabled(false);
+  const toggleCamView = () => { view = view === "chase" ? "fps" : "chase"; camInit = false; opts.onView?.(view); };
+  const fireNitro = () => {
+    if (clock >= 0 && me.bike.nitro && me.nitros > 0 && !(me.nitroT > 0)) {
+      me.nitros--; me.nitroT = me.bike.spec?.nitro ? me.bike.spec.nitro.c / 60 : 3;
+      sfx("engnitro", 0.8); triggerRumble(0.5, 0.4, 220, 2);
+    } else if (clock >= 0) {
+      hint(!me.bike.nitro ? "No nitro on this bike" : me.nitros > 0 ? "" : "Out of nitro", 2);
+    }
+  };
+  const controlHintText = () => isGamepadConnected()
+    ? "RT/A gas · LT/B brake · Stick/D-pad steer · X punch · Y kick · LB/RB L/R · View cam · Start pause"
+    : (touchDevice ? "Left thumb: drive + steer · Right thumb: fight + brake" : "↑ accelerate · ← → steer · Space punch · K kick · Esc pause");
+  const offGpChange = onGamepadChange(() => { const el = hud?.querySelector?.(".viewhint"); if (el) el.textContent = controlHintText(); });
+  startup.defer(() => { offGpChange(); triggerRumble(0, 0, 0, 10); setMenuGamepadEnabled(true); });
   // Escape pauses with the original's warning (text 316); Escape again quits (a lost race), any other key carries on
   const kd = (e) => { if (typeof e.key !== "string") return; const k = e.key.toLowerCase();
     if (!raceReady || cheatMenu?.isOpen) return;
+    wakeAudio();
     if (paused && !net && ["ArrowUp", "ArrowDown"].includes(e.key)) {
       const buttons = [...hud.querySelectorAll(".pause-panel button:not(:disabled)")];
       if (buttons.length) { e.preventDefault(); const i = buttons.indexOf(document.activeElement); buttons[(i + (e.key === "ArrowUp" ? -1 : 1) + buttons.length) % buttons.length].focus(); return; }
@@ -1150,7 +1170,7 @@ async function startRace(opts, startup) {
     r.punchT = 0.35; r.punchSide = side; r.attack = kind; r.kickVar = Math.random() < 0.5 ? 0 : 1;
     const reach = kind === "chain" ? 3.0 : kind === "club" ? 2.7 : 2.4;
     const tgt = all.filter((o) => o !== r && o.br === r.br && o.crashT <= 0 && o.s > 0 && Math.abs((o.s - r.s) * STEP) < 2.2 && Math.sign(o.lat - r.lat) === side && Math.abs(o.lat - r.lat) < reach)[0];
-    if (!tgt) { if (r === me) sfx(kind === "chain" ? "swishcha" : "swishgen", 0.5); return; }
+    if (!tgt) { if (r === me) { sfx(kind === "chain" ? "swishcha" : "swishgen", 0.5); triggerRumble(0.08, 0.22, 55, 1); } return; }
     // EXE fight model (0x409ae2, 0x4050c0): damage = strength x long-term stamina share (at least half) x weapon factor
     // (fists 1, club 1.25, chain 1.5, police stick 0.25 - table 0x465a00); each point takes 64 from current stamina and 4
     // from long-term stamina (which never drops below half). Zero current stamina knocks the rider off.
@@ -1171,6 +1191,10 @@ async function startRace(opts, startup) {
     if (kind === "kick") tgt.lat += side * 1.6; // kicks shove the target sideways
     const near = r === me || tgt === me;
     sfx(kind === "chain" ? "chainimp" : kind === "club" ? "clubimpa" : kind === "kick" ? "kick_mw4" : tgt.health > 0 ? "punchlig" : "punchhea", near ? 0.8 : 0.3);
+    if (near) {
+      if (kind === "chain" || kind === "club") triggerRumble(0.8, 0.9, 180, 3);
+      else triggerRumble(0.25, 0.7, 120, 2);
+    }
     if (tgt.health <= 0) {
       // whoever knocks a weapon-carrier off takes the weapon
       if (tgt.weapon && !r.isCop) { r.weapon = tgt.weapon; tgt.weapon = null; if (r === me) sfx("m_yeah", 0.6); }
@@ -1197,7 +1221,7 @@ async function startRace(opts, startup) {
   function crash(r, why, bikeSpeed) { r.crashWhy = why || "unknown"; r.crashT = 3.2;
     if (r === me) { ride.crashes++; ride.lastCrash = r.crashWhy; ride.lastCrashAt = clock; }
     // rider and bike part company: the rider is thrown on ahead, the bike slides to a stop on its own (see steerOf)
-    if (!r.isCop) r.down = { ph: 0, t: 0, d: 0, bv: bikeSpeed ?? (["prop", "obstacle", "wall", "rock", "headon"].includes(why) ? 0 : r.v * 0.6), bl: r.lat + (Math.random() - 0.5) * 2 }; r.stamCur = r.stamLong ?? r.stamina ?? 2500; r.health = (5 * r.stamCur) / (r.stamina || 2500); r.v *= 0.3; sfx("crashmed", r === me ? 0.9 : 0.4); if (r === me) sfx("jm_aiie", 0.7); }
+    if (!r.isCop) r.down = { ph: 0, t: 0, d: 0, bv: bikeSpeed ?? (["prop", "obstacle", "wall", "rock", "headon"].includes(why) ? 0 : r.v * 0.6), bl: r.lat + (Math.random() - 0.5) * 2 }; r.stamCur = r.stamLong ?? r.stamina ?? 2500; r.health = (5 * r.stamCur) / (r.stamina || 2500); r.v *= 0.3; sfx("crashmed", r === me ? 0.9 : 0.4); if (r === me) { sfx("jm_aiie", 0.7); triggerRumble(1.0, 1.0, 450, 5); } }
 
   // ---- Physics ----
   let clock = -3, done = false, result = null, bump = 0, wreckAt = 0, ledLit = -1;
@@ -1241,7 +1265,9 @@ async function startRace(opts, startup) {
       else if (D.ph === 2) { if (D.t > 1.1 * quick(r)) { D.ph = 3; D.t = 0; } }
       else if (D.ph === 3) {
         const ds = D.d * STEP, dl = D.bl - r.lat, dist = Math.hypot(ds, dl), m = (r === me ? 2 + 2 * ASSIST : 2) * dt, f = Math.min(1, m / Math.max(dist, 1e-6));
-        const forward = (keys.arrowup || keys.w ? 1 : 0) - (keys.arrowdown || keys.s ? 1 : 0), sideways = (keys.arrowright || keys.d ? 1 : 0) - (keys.arrowleft || keys.a ? 1 : 0);
+        const gpFwd = gpState.connected ? (gpState.walkY > 0.4 ? 1 : gpState.walkY < -0.4 ? -1 : 0) : 0;
+        const gpSide = gpState.connected ? (Math.abs(gpState.steer) > 0.4 ? Math.sign(gpState.steer) : 0) : 0;
+        const forward = ((keys.arrowup || keys.w ? 1 : 0) - (keys.arrowdown || keys.s ? 1 : 0)) || gpFwd, sideways = ((keys.arrowright || keys.d ? 1 : 0) - (keys.arrowleft || keys.a ? 1 : 0)) || gpSide;
         // The original's arrows move the rider's body while the bike stays put; with no input the rider walks back.
         // Holding throttle also walks back to the bike: it used to walk the rider along the road, and the bike usually
         // lands behind them, so players holding throttle (or the phone's drive pad) walked away and never remounted.
@@ -1346,7 +1372,7 @@ async function startRace(opts, startup) {
     // does in the original (0x43a422: condition -= 0x2000000, then the race ends WRECKED for the player); our threshold
     // is a landing faster than 12 m/s (about a 7 m fall at our gravity) down in a drop, not on the road
     if (r.yb <= ground && r.air && r.br < 0 && r.vy < -12 && mtn[Math.round(r.s)] && tY < -1 && r.crashT <= 0) { r.cond = 0; crash(r, "fall"); if (r === me) sfx("crashhar", 0.9); }
-    if (r.yb <= ground) { if (r === me && r.air) bump = 0.3; r.yb = ground; r.vy = Math.max(r.vy, r.v * T(r).slope); r.air = false; } else if (r.yb > ground + 0.15) r.air = true;
+    if (r.yb <= ground) { if (r === me && r.air) { bump = 0.3; triggerRumble(0.6, 0.25, 90, 2); } r.yb = ground; r.vy = Math.max(r.vy, r.v * T(r).slope); r.air = false; } else if (r.yb > ground + 0.15) r.air = true;
     if (!r.finished && r.s >= FIN) r.finished = clock;
   };
   function aiControls(r, dt) {
@@ -1442,12 +1468,17 @@ async function startRace(opts, startup) {
     return { throttle: r.v > vmax ? 0 : rub, brake: r.v > vmax + 6 ? 1 : 0, steer };
   }
   function playerControls() {
-    if (touch.on || me.v > 1) touchHintDismissed = true;
+    if (touch.on || me.v > 1 || gpState.throttle > 0.1) touchHintDismissed = true;
     if (touch.held.has("hit")) punch(me, touchSide());
     else if (touch.held.has("kick")) punch(me, touchSide(), "kick");
-    const throttle = keys.arrowup || keys.w || (touch.on && !touch.brake) ? 1 : 0, brake = keys.arrowdown || keys.s || touch.brake ? 1 : 0;
+    const kbThrottle = keys.arrowup || keys.w || (touch.on && !touch.brake) ? 1 : 0;
+    const kbBrake = keys.arrowdown || keys.s || touch.brake ? 1 : 0;
+    const throttle = Math.max(kbThrottle, gpState.connected ? gpState.throttle : 0);
+    const brake = Math.max(kbBrake, gpState.connected ? gpState.brake : 0);
     const tiltValue = tilt.value();
-    const steer = (keys.arrowright || keys.d ? 1 : 0) - (keys.arrowleft || keys.a ? 1 : 0) || (tilt.enabled ? !paused && (touch.on || touch.brake) ? tiltValue : 0 : touch.steer);
+    const kbSteer = (keys.arrowright || keys.d ? 1 : 0) - (keys.arrowleft || keys.a ? 1 : 0);
+    const gpSteer = gpState.connected ? gpState.steer : 0;
+    const steer = kbSteer || gpSteer || (tilt.enabled ? !paused && (touch.on || touch.brake) ? tiltValue : 0 : touch.steer);
     return { throttle, brake, steer };
   }
   let grudgeT = 0;
@@ -1644,7 +1675,7 @@ async function startRace(opts, startup) {
   hud.innerHTML = `<div class="race-top"><span class="pos"></span><span class="time"></span><span class="msg"></span></div><div class="paused" hidden>${(opts.quitText || "Hit Escape again to quit, any other key to continue.").replace(/</g, "&lt;").replace(/\n/g, "<br>")}<br><small>M: sound on/off</small></div>
     <div class="dash"><img src="./assets/img/dash/${bike.cls}.png"><div class="needle speed"></div><div class="needle rpm"></div></div>
     <div class="meters"><div class="leds">${"<i></i>".repeat(10)}</div><div class="bar me"><i></i></div><div class="bar foe"><i></i></div><span class="foe-name"></span></div>
-    <div class="mph"></div><div class="weapon"></div><div class="viewhint">${touchDevice ? "Left thumb: drive + steer · Right thumb: fight + brake" : "↑ accelerate · ← → steer · Space punch · K kick · Esc pause"}</div>`;
+    <div class="mph"></div><div class="weapon"></div><div class="viewhint">${controlHintText()}</div>`;
   container.appendChild(hud);
   const touchSide = () => { let best = null; for (const o of all) if (o !== me && o.br === me.br && o.s > 0 && o.crashT <= 0 && Math.abs((o.s - me.s) * STEP) < 4 && (!best || Math.abs(o.lat - me.lat) < Math.abs(best.lat - me.lat))) best = o; return best ? Math.sign(best.lat - me.lat) || 1 : 1; };
   // Left thumb: hold to accelerate, drag to steer. Right thumb: brake and combat.
@@ -1986,7 +2017,7 @@ async function startRace(opts, startup) {
     txt(".time", fmt(Math.max(0, clock)));
     txt(".msg", !netGo ? "Waiting for players..." : clock < 0 ? String(Math.ceil(-clock)) : clock < 1.5 ? "GO!" : result?.status === "busted" ? "BUSTED!" : me.wrecked ? "WRECKED!" : done && net?.host && !net.roundEnded ? "Finished — waiting for riders…" : done ? (result.place === 1 ? "WINNER!" : result.place <= 3 ? "QUALIFIED" : "LOSER!") : hintT > clock ? hintText : "");
     if (SPECTATE) txt(".viewhint", camMode === "free" ? (touchDevice ? "Drag to fly · ▲ ▼ height" : "↑ ↓ fly · ← → sideways · Q E height · C camera") : camMode === "above" ? (touchDevice ? "Tap: another rider · ▲ ▼ height" : "← → another rider · Q E height · C camera") : touchDevice ? "Tap to watch another rider" : "← → another rider · C camera");
-    else txt(".viewhint", me.down ? (touchDevice || ASSIST >= 0.4 ? "Returning to your bike…" : "↑ or release keys: return to bike · ← ↓ →: walk") : (touchDevice ? touchHintDismissed ? "" : tilt.enabled ? "Hold DRIVE · Tilt to steer · Right thumb: fight + brake" : "Left thumb: drive + steer · Right thumb: fight + brake" : "↑ accelerate · ← → steer · Space punch · K kick · Esc pause"));
+    else txt(".viewhint", me.down ? (touchDevice || ASSIST >= 0.4 ? "Returning to your bike…" : "↑ or release keys: return to bike · ← ↓ →: walk") : (touchDevice ? touchHintDismissed ? "" : tilt.enabled ? "Hold DRIVE · Tilt to steer · Right thumb: fight + brake" : "Left thumb: drive + steer · Right thumb: fight + brake" : controlHintText()));
     txt(".weapon", [me.weapon ? me.weapon.toUpperCase() : "", me.bike.nitro ? `NITRO ${"●".repeat(me.nitros)}` : "", me.gear ? `GEAR ${me.gear}` : ""].filter(Boolean).join("  "));
     const mph = me.v * 2.237; txt(".mph", `${Math.round(mph)} MPH`); css(".speed", "transform", `rotate(${Math.round(-230 + Math.min(200, mph) * 2.3) / 2}deg)`);
     const gs = me.bike.gears || [], gi = Math.max(0, (me.gear || 1) - 1), lo = Math.max(0, gs[gi]?.down ?? 0), hi = gs[gi]?.up ?? 100;
@@ -2034,6 +2065,42 @@ async function startRace(opts, startup) {
     const frame = (now) => {
       try {
       const gap = now - last;
+      gpState = gpReader.poll();
+      if (raceReady && gpState.connected) {
+        if (cheatMenu?.isOpen) {
+          if (gpState.back) document.activeElement?.dispatchEvent?.(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        } else if (paused) {
+          const buttons = [...hud.querySelectorAll(".pause-panel button:not(:disabled)")];
+          if (buttons.length && (gpState.menuUp || gpState.menuDown)) {
+            const i = buttons.indexOf(document.activeElement);
+            buttons[(i + (gpState.menuUp ? -1 : 1) + buttons.length) % buttons.length].focus();
+          }
+          if (gpState.pause) { releaseInput(); paused = false; document.activeElement?.blur(); wakeAudio(); }
+          else if (gpState.confirm) {
+            if (buttons.length && document.activeElement?.matches?.(".pause-panel button")) document.activeElement.click();
+            else { releaseInput(); paused = false; document.activeElement?.blur(); wakeAudio(); }
+          } else if (gpState.back) {
+            if (buttons.length) { releaseInput(); paused = false; document.activeElement?.blur(); wakeAudio(); }
+            else { quit = true; ride.how = "escape"; }
+          }
+        } else {
+          if (gpState.pause) { paused = true; releaseInput(); triggerRumble(0, 0, 0, 10); }
+          else if (SPECTATE) {
+            if (gpState.camera) setCam({ chase: "pov", pov: "above", above: "free", free: "chase" }[camMode]);
+          } else {
+            if (gpState.camera) toggleCamView();
+            if (gpState.punchLeft) punch(me, -1);
+            else if (gpState.punchRight) punch(me, 1);
+            else if (gpState.punch) punch(me, touchSide());
+            if (gpState.kick) punch(me, touchSide(), "kick");
+            if (gpState.nitro) fireNitro();
+            if (me.v > 4 && me.crashT <= 0 && !me.air && clock >= 0 && surfaceOf(me) >= 2 && now - lastSurfaceRumble > 110) {
+              lastSurfaceRumble = now;
+              triggerRumble(0.35, 0.1, 140, 1);
+            }
+          }
+        }
+      }
       let dt = (paused && !net) || !netGo ? 0 : Math.min(0.1, gap / 1000); last = now; netSend();
       css(".paused", "display", paused ? "flex" : "none");
       container.classList.toggle("race-paused", paused);
